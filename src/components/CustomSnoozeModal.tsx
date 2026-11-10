@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Notice } from 'obsidian';
+import parseDuration from 'parse-duration';
 import { usePlugin } from 'src/hooks';
 import { type FileRecord } from 'src/model/FileRecord';
 
@@ -16,8 +17,11 @@ export const CustomSnoozeModal: React.FC<CustomSnoozeModalProps> = ({
 }) => {
 	const plugin = usePlugin();
 	const inputRef = useRef<HTMLInputElement>(null);
-	const defaultDays = Math.max(1, Math.ceil(plugin.settings.defaultSnoozeHours / 24));
-	const [days, setDays] = useState(defaultDays);
+	const defaultHours = plugin.settings.defaultSnoozeHours;
+	const defaultInput = defaultHours % 24 === 0 ? `${defaultHours / 24}d` : `${defaultHours}h`;
+	const [input, setInput] = useState(defaultInput);
+	const durationMs = parseDuration(input);
+	const isValid = durationMs !== null && durationMs > 0;
 
 	useEffect(() => {
 		if (isOpen && inputRef.current) {
@@ -34,19 +38,22 @@ export const CustomSnoozeModal: React.FC<CustomSnoozeModalProps> = ({
 				handleSnooze();
 			} else if (e.key === 'Escape') {
 				e.preventDefault();
-				setDays(defaultDays);
+				setInput(defaultInput);
 				onClose();
 			}
 		};
 
 		document.addEventListener('keydown', handleKeyDown);
 		return () => document.removeEventListener('keydown', handleKeyDown);
-	}, [isOpen, days]);
+	}, [isOpen, input]);
 
 	const handleSnooze = () => {
-		const hours = days * 24;
-		plugin.snoozeNote(file, hours);
-		new Notice(`Snoozed ${file.name} for ${days} day(s)`);
+		if (!isValid) {
+			new Notice(`Could not parse snooze duration "${input}"`);
+			return;
+		}
+		plugin.snoozeNote(file, durationMs / (60 * 60 * 1000));
+		new Notice(`Snoozed ${file.name} for ${input.trim()}`);
 		onClose();
 	};
 
@@ -58,20 +65,20 @@ export const CustomSnoozeModal: React.FC<CustomSnoozeModalProps> = ({
 				<h2>Custom Snooze</h2>
 				<div className="reboarder-modal-content">
 					<label>
-						Days:
+						Duration:
 						<input
 							ref={inputRef}
-							type="number"
-							value={days}
-							min="1"
-							onChange={(e) => setDays(parseInt(e.target.value) || 1)}
-							placeholder="Number of days to snooze this note"
+							type="text"
+							value={input}
+							onChange={(e) => setInput(e.target.value)}
+							placeholder="e.g. 1h, 1d, 2w, 1d 4h"
+							aria-invalid={!isValid}
 						/>
 					</label>
 				</div>
 				<div className="reboarder-modal-buttons">
 					<button onClick={onClose}>Cancel</button>
-					<button onClick={handleSnooze} className="mod-cta">
+					<button onClick={handleSnooze} className="mod-cta" disabled={!isValid}>
 						Snooze
 					</button>
 				</div>
