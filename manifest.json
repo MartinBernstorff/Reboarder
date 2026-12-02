@@ -1,7 +1,7 @@
 {
 	"id": "reboarder",
 	"name": "Reboarder",
-	"version": "2026-11-05 08:15 29ffbd3",
+	"version": "2026-12-02 16:37 da45c92",
 	"minAppVersion": "0.15.0",
 	"description": "A kanban-style board view for organizing notes by folder with snooze and unpin functionality.",
 	"author": "MartinBernstorff",
