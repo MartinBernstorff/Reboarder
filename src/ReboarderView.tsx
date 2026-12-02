@@ -9,13 +9,13 @@ import { Root, createRoot } from 'react-dom/client';
 import { ReboarderView as ReactReboarderView } from 'src/View';
 import { AppContext, PluginContext } from 'src/hooks';
 import type ReboarderPlugin from 'src/ReboarderPlugin';
-import { type FilePath } from 'src/model/brands';
+import { type CardSource, parseCardSource } from 'src/model/mix';
 import { Workspace } from './Workspace';
 
 export const REBOARDER_VIEW_TYPE = 'reboarder-view';
 
 export class ReboarderView extends ItemView {
-	selectedBoardPath = '' as FilePath;
+	source: CardSource | null = null;
 	plugin: ReboarderPlugin;
 	root: Root | null = null;
 
@@ -29,46 +29,54 @@ export class ReboarderView extends ItemView {
 	}
 
 	getDisplayText() {
-		const folder = this.app.vault.getAbstractFileByPath(this.selectedBoardPath);
-		if (folder instanceof TFolder) {
-			return `Board: ${folder.name}`;
+		const source = this.source;
+		if (source?.kind === 'mix') {
+			const mix = this.plugin.settings.mixes.find(m => m.id === source.id);
+			return mix ? `Mix: ${mix.name}` : 'Reboarder';
+		}
+		if (source?.kind === 'board') {
+			const folder = this.app.vault.getAbstractFileByPath(source.path);
+			if (folder instanceof TFolder) return `Board: ${folder.name}`;
 		}
 		return 'Reboarder';
 	}
 
 	getIcon() {
-		return 'kanban-square';
+		return this.source?.kind === 'mix' ? 'layers' : 'kanban-square';
 	}
 
 	getState() {
-		return {
-			selectedBoardPath: this.selectedBoardPath
-		};
+		return { source: this.source };
 	}
 
 	async setState(state: unknown, result: ViewStateResult) {
-		const typedState = state as { selectedBoardPath?: FilePath };
-		if (typedState && typedState.selectedBoardPath) {
-			this.selectedBoardPath = typedState.selectedBoardPath;
-			console.log('ReboarderView setState: selectedBoardPath set to', this.selectedBoardPath);
-			if (this.root) {
-				this.renderReactComponent();
-			}
-		} else {
-			console.log('ReboarderView setState: No selectedBoardPath in state', state);
+		const source = parseCardSource(state);
+		if (source) {
+			this.source = source;
+			this.refresh();
 		}
 		return super.setState(state, result);
+	}
+
+	/** Re-render with the current settings, e.g. after a mix was edited. */
+	refresh() {
+		// Obsidian has no public API to refresh the tab title; updateHeader is internal.
+		(this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
+		this.renderReactComponent();
 	}
 
 	renderReactComponent() {
 		if (!this.root) return;
 
+		const { mixes, boardSort } = this.plugin.settings;
 		this.root.render(
 			<StrictMode>
 				<AppContext.Provider value={this.app}>
 					<PluginContext.Provider value={this.plugin}>
 						<ReactReboarderView
-							selectedBoardPath={this.selectedBoardPath}
+							source={this.source}
+							mixes={structuredClone(mixes)}
+							boardSort={structuredClone(boardSort)}
 							onOpenFile={
 								(file) => Workspace.openAndFocusFile(file, this.app)
 							}
@@ -80,8 +88,6 @@ export class ReboarderView extends ItemView {
 	}
 
 	async onOpen() {
-		console.log('ReboarderView onOpen called, selectedBoardPath:', this.selectedBoardPath);
-
 		const container = this.containerEl.children[1];
 		container.empty();
 		container.addClass('reboarder-container');

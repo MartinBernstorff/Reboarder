@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Notice, TFolder } from 'obsidian';
+import { BoardPickerModal } from './BoardPickerModal';
 import { Card } from './Card';
 import { CustomSnoozeModal } from './CustomSnoozeModal';
 import { HotkeyHelpOverlay } from './HotkeyHelpOverlay';
@@ -8,14 +9,16 @@ import { useLiveQuery } from '@tanstack/react-db';
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import ReboarderPlugin from 'src/ReboarderPlugin';
-import { type FileRecord, isSnoozed } from 'src/model/FileRecord';
+import { type FileRecord } from 'src/model/FileRecord';
 import { type FilePath } from 'src/model/brands';
 import { Notes } from 'src/Notes';
 import { Workspace } from 'src/Workspace';
 import { useListNavigation } from './useGridNavigation';
 import { useScrollIntoView } from './useScrollIntoView';
 import { useDoublePress } from './useDoublePress';
-import { compareCards, DEFAULT_SORT, frontmatterKeys, type SortSpec } from 'src/model/sort';
+import { DEFAULT_SORT, frontmatterKeys, type SortSpec } from 'src/model/sort';
+import { type Mix } from 'src/model/mix';
+import { boardOf, boardQueue, mixCards } from 'src/model/board';
 import { SNOOZE_EXPIRE_KEY } from 'src/snooze/snooze';
 
 /** Select value for the built-in "Modified" option; cannot collide with a frontmatter key. */
@@ -26,43 +29,60 @@ function sortDirectionTitle(spec: SortSpec): string {
 	return spec.direction === 'asc' ? 'Ascending' : 'Descending';
 }
 
+/** What a Board renders: a single board (folder), or a mix of boards. */
+export type ResolvedSource =
+	| { kind: 'board'; folder: TFolder }
+	| { kind: 'mix'; mix: Mix; boardSort: Record<string, SortSpec> };
+
 interface BoardProps {
-	folder: TFolder;
+	source: ResolvedSource;
 	plugin: ReboarderPlugin;
 	onOpenNote: (file: FileRecord) => void;
 }
 
+function sourceBoards(source: ResolvedSource): FilePath[] {
+	return source.kind === 'board'
+		? [source.folder.path as FilePath]
+		: source.mix.entries.map(e => e.board);
+}
+
 export const Board: React.FC<BoardProps> = ({
-	folder,
+	source,
 	plugin,
 	onOpenNote
 }) => {
+	const isMix = source.kind === 'mix';
+	const boards = sourceBoards(source);
+	const boardsKey = boards.join('\n');
+	// Sort controls only apply to a single board; a mix uses each board's saved sort.
+	const sortBoardPath = source.kind === 'board' ? source.folder.path : null;
 	const wokenRef = useRef<string | null>(null);
 	const boardRef = useRef<HTMLDivElement>(null);
 	// Selection is tracked by path so it follows a card when the sort order changes.
 	// `index` is the fallback position used when the selected card disappears.
 	const [selection, setSelection] = useState<{ path: FilePath | null; index: number }>({ path: null, index: 0 });
 	const [sortSpec, setSortSpecState] = useState<SortSpec>(
-		() => plugin.settings.boardSort[folder.path] ?? DEFAULT_SORT
+		() => (sortBoardPath && plugin.settings.boardSort[sortBoardPath]) || DEFAULT_SORT
 	);
 	const [snoozeFile, setSnoozeFile] = useState<FileRecord | null>(null);
 	const [boardState, setBoardState] = useState<'navigating' | 'modal'>('navigating');
 	const [showHelp, setShowHelp] = useState(false);
 
 	useEffect(() => {
-		if (wokenRef.current !== folder.path) {
-			wokenRef.current = folder.path;
-			plugin.wakeExpiredSnoozes(folder.path as FilePath);
+		if (wokenRef.current !== boardsKey) {
+			wokenRef.current = boardsKey;
+			for (const board of boardsKey.split('\n')) {
+				if (board) void plugin.wakeExpiredSnoozes(board as FilePath);
+			}
 		}
-	}, [folder.path, plugin]);
+	}, [boardsKey, plugin]);
 
 	const files = useLiveQuery((q) => q.from({ boards: plugin.fileCollection }))
 		.data
 
-	const boardFiles = files
-		.filter(it => it.path.contains(folder.path + "/"))
-		.filter(it => !isSnoozed(it))
-		.sort(compareCards(sortSpec));
+	const boardFiles = source.kind === 'board'
+		? boardQueue(files, source.folder.path as FilePath, sortSpec)
+		: mixCards(files, source.mix, source.boardSort);
 
 	const foundIndex = boardFiles.findIndex(it => it.path === selection.path);
 	const selectedIndex = foundIndex !== -1
@@ -79,10 +99,11 @@ export const Board: React.FC<BoardProps> = ({
 	}
 
 	const updateSort = useCallback((spec: SortSpec) => {
+		if (!sortBoardPath) return;
 		setSortSpecState(spec);
-		plugin.settings.boardSort[folder.path] = spec;
+		plugin.settings.boardSort[sortBoardPath] = spec;
 		void plugin.saveSettings();
-	}, [plugin, folder.path]);
+	}, [plugin, sortBoardPath]);
 
 	const selectSortKey = useCallback((value: string) => {
 		updateSort(value === MTIME_OPTION
@@ -131,10 +152,35 @@ export const Board: React.FC<BoardProps> = ({
 
 	const onDeleteDoublePress = useDoublePress(handleDelete);
 
-	const handleNewNote = useCallback(async () => {
+	const createNoteIn = useCallback(async (folder: TFolder) => {
 		const tfile = await Notes.createNew(folder, plugin.fileCollection, plugin.app);
 		await Workspace.openAndFocusFile(tfile, plugin.app);
-	}, [folder, plugin]);
+	}, [plugin]);
+
+	const handleNewNote = useCallback(() => {
+		if (source.kind === 'board') {
+			void createNoteIn(source.folder);
+			return;
+		}
+		const selected = boardFiles[selectedIndex];
+		const preferred = selected ? boardOf(selected, boards) : undefined;
+		const folders = [...boards]
+			.sort((a, b) => Number(b === preferred) - Number(a === preferred))
+			.map(path => plugin.app.vault.getAbstractFileByPath(path))
+			.filter((f): f is TFolder => f instanceof TFolder);
+		if (folders.length === 0) {
+			new Notice('This mix has no boards');
+			return;
+		}
+		setBoardState('modal');
+		const restore = () => { setBoardState('navigating'); boardRef.current?.focus(); };
+		new BoardPickerModal(
+			plugin.app,
+			folders,
+			(folder) => { restore(); void createNoteIn(folder); },
+			restore,
+		).open();
+	}, [source, boards, boardFiles, selectedIndex, plugin, createNoteIn]);
 
 	const isNavigating = boardState === 'navigating' && !showHelp;
 	const hotkeyOpts = { target: boardRef, enabled: isNavigating };
@@ -190,8 +236,9 @@ export const Board: React.FC<BoardProps> = ({
 	useHotkey(HOTKEYS.unpin.keys[0], unpinSelected, hotkeyOpts);
 	useHotkey(HOTKEYS.delete.keys[0], () => onDeleteDoublePress(), hotkeyOpts);
 	useHotkey(HOTKEYS.newNote.keys[0], () => handleNewNote(), hotkeyOpts);
-	useHotkey(HOTKEYS.cycleSort.keys[0], cycleSortKey, hotkeyOpts);
-	useHotkey(HOTKEYS.flipSort.keys[0], flipSortDirection, hotkeyOpts);
+	const sortHotkeyOpts = { ...hotkeyOpts, enabled: isNavigating && !isMix };
+	useHotkey(HOTKEYS.cycleSort.keys[0], cycleSortKey, sortHotkeyOpts);
+	useHotkey(HOTKEYS.flipSort.keys[0], flipSortDirection, sortHotkeyOpts);
 
 	// '?' is not a valid TanStack Hotkey key, so we match it via onKeyDown
 	// using the same HOTKEYS registry value as source of truth.
@@ -211,6 +258,7 @@ export const Board: React.FC<BoardProps> = ({
 			onKeyDown={handleKeyDown}
 		>
 			<div className="reboarder-toolbar">
+				{!isMix && <>
 				<label className="reboarder-sort-label">
 					Sort by
 					<select
@@ -229,6 +277,7 @@ export const Board: React.FC<BoardProps> = ({
 				>
 					{sortSpec.direction === 'asc' ? '\u2191' : '\u2193'}
 				</button>
+				</>}
 				<button
 					className="reboarder-help-btn"
 					onClick={() => setShowHelp(true)}
@@ -239,7 +288,7 @@ export const Board: React.FC<BoardProps> = ({
 			</div>
 			<div className="reboarder-cards-container" ref={animateRef}>
 				{boardFiles.length === 0 ? (
-					<div className="reboarder-empty-board">No notes in this folder</div>
+					<div className="reboarder-empty-board">{isMix ? 'No notes in this mix' : 'No notes in this folder'}</div>
 				) : (
 					boardFiles.map((fileRecord, index) => (
 						<Card

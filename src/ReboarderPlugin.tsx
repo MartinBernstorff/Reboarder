@@ -5,6 +5,7 @@ import { ReboarderView, REBOARDER_VIEW_TYPE } from 'src/ReboarderView';
 import { queryClient } from 'src/model/queryClient';
 import { createFileCollection } from 'src/model/fileCollection';
 import { type FileRecord } from 'src/model/FileRecord';
+import { type CardSource, type MixId } from 'src/model/mix';
 import { type FilePath, type FileName, type EpochMs, type ExpireTime, ExpireTimeSchema } from 'src/model/brands';
 import {
 	getSnoozeEntry,
@@ -16,6 +17,7 @@ import {
 export default class ReboarderPlugin extends Plugin {
 	settings: ReboarderSettings;
 	private registeredFolderPaths: Set<string> = new Set();
+	private registeredMixCommandIds: Set<string> = new Set();
 
 	fileCollection = createFileCollection(
 		this.app,
@@ -57,6 +59,7 @@ export default class ReboarderPlugin extends Plugin {
 		);
 
 		this.registerBoardCommands();
+		this.registerMixCommands();
 
 		this.registerEvent(
 			this.app.vault.on('create', (file) => {
@@ -117,7 +120,7 @@ export default class ReboarderPlugin extends Plugin {
 					id: commandId,
 					name: `Open board: ${folder.name}`,
 					callback: () => {
-						this.activateView(folder.path as FilePath);
+						this.activateView({ kind: 'board', path: folder.path as FilePath });
 					}
 				});
 
@@ -126,29 +129,50 @@ export default class ReboarderPlugin extends Plugin {
 		});
 	}
 
-	async activateView(selectedBoardPath: FilePath) {
-		const { workspace } = this.app;
+	/** One "Open mix: X" command per mix; re-registered so renames and deletions apply. */
+	private registerMixCommands() {
+		this.registeredMixCommandIds.forEach(id => this.removeCommand(id));
+		this.registeredMixCommandIds.clear();
 
-		console.log('activateView called with selectedBoardPath:', selectedBoardPath);
+		for (const mix of this.settings.mixes) {
+			const id = `open-reboarder-mix-${mix.id}`;
+			this.addCommand({
+				id,
+				name: `Open mix: ${mix.name}`,
+				callback: () => this.activateView({ kind: 'mix', id: mix.id as MixId }),
+			});
+			this.registeredMixCommandIds.add(id);
+		}
+	}
+
+	async activateView(source: CardSource) {
+		const { workspace } = this.app;
 
 		const leaf = workspace.getLeaf('tab');
 
 		await leaf.setViewState({
 			type: REBOARDER_VIEW_TYPE,
 			active: true,
-			state: { selectedBoardPath: selectedBoardPath }
+			state: { source }
 		});
 
 		workspace.revealLeaf(leaf);
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const data = await this.loadData();
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+		this.settings.boardSort = { ...(data?.boardSort ?? {}) };
+		this.settings.mixes = [...(data?.mixes ?? [])];
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
 		this.registerBoardCommands();
+		this.registerMixCommands();
+		this.app.workspace.getLeavesOfType(REBOARDER_VIEW_TYPE).forEach(leaf => {
+			if (leaf.view instanceof ReboarderView) leaf.view.refresh();
+		});
 	}
 
 	async snoozeNote(file: FileRecord, hours: number) {

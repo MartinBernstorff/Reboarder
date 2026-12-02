@@ -455,3 +455,25 @@
     width: 32px;
     padding: 0;
 }
+
+/* Mixes (settings) */
+.reboarder-mix {
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    padding: 0 12px;
+    margin-bottom: 12px;
+}
+
+.reboarder-mix .reboarder-mix-weight {
+    width: 64px;
+    text-align: right;
+}
+
+.reboarder-mix-paused .setting-item-name {
+    color: var(--text-faint);
+    text-decoration: line-through;
+}
+
+.reboarder-mix-missing .setting-item-name {
+    color: var(--text-faint);
+}
