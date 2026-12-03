@@ -18,7 +18,7 @@ import { useScrollIntoView } from './useScrollIntoView';
 import { useDoublePress } from './useDoublePress';
 import { DEFAULT_SORT, frontmatterKeys, type SortSpec } from 'src/model/sort';
 import { type Mix } from 'src/model/mix';
-import { boardOf, boardQueue, mixCards } from 'src/model/board';
+import { boardOf, boardQueue, mixCards, mixQueues, type MixRotation, NEW_ROTATION, sameRotation } from 'src/model/board';
 import { SNOOZE_EXPIRE_KEY } from 'src/snooze/snooze';
 
 /** Select value for the built-in "Modified" option; cannot collide with a frontmatter key. */
@@ -80,9 +80,17 @@ export const Board: React.FC<BoardProps> = ({
 	const files = useLiveQuery((q) => q.from({ boards: plugin.fileCollection }))
 		.data
 
-	const boardFiles = source.kind === 'board'
-		? boardQueue(files, source.folder.path as FilePath, sortSpec)
-		: mixCards(files, source.mix, source.boardSort);
+	// A mix remembers where its rotation stands, so consuming the top card
+	// brings up the next board rather than the same board's next card.
+	const [rotation, setRotation] = useState<MixRotation>(NEW_ROTATION);
+	let boardFiles: FileRecord[];
+	if (source.kind === 'board') {
+		boardFiles = boardQueue(files, source.folder.path as FilePath, sortSpec);
+	} else {
+		const mixed = mixCards(mixQueues(files, source.mix, source.boardSort), rotation);
+		boardFiles = mixed.cards;
+		if (!sameRotation(mixed.rotation, rotation)) setRotation(mixed.rotation);
+	}
 
 	const foundIndex = boardFiles.findIndex(it => it.path === selection.path);
 	const selectedIndex = foundIndex !== -1

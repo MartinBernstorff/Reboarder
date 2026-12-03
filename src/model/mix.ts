@@ -46,32 +46,68 @@ export function formatRatio(entries: MixEntry[]): string {
 }
 
 export interface WeightedQueue<T> {
+	/** Stable identity, used to key rotation credits. */
+	key: string;
 	weight: number;
 	items: readonly T[];
+}
+
+/**
+ * Smooth weighted round-robin credit per queue key; missing keys count as 0.
+ * Carrying these across recomputes lets the rotation continue where it left
+ * off instead of restarting from the first queue.
+ */
+export type Credits = Readonly<Record<string, number>>;
+
+const isLive = <T>(q: WeightedQueue<T>) => q.weight > 0 && q.items.length > 0;
+
+/**
+ * Commit one SWRR step that served queue `picked`: every live queue gains its
+ * weight and the picked queue pays the total. `picked` counts as live even if
+ * the served item was its last. Queues that are not live afterwards have their
+ * credit dropped, so a board that comes back does not jump ahead on stale credit.
+ */
+export function stepCredits<T>(queues: readonly WeightedQueue<T>[], credits: Credits, picked: string): Credits {
+	const took = queues.filter(q => q.weight > 0 && (q.items.length > 0 || q.key === picked));
+	if (!took.some(q => q.key === picked)) return credits;
+	const total = took.reduce((sum, q) => sum + q.weight, 0);
+	const next: Record<string, number> = {};
+	for (const q of took) {
+		if (!isLive(q)) continue;
+		next[q.key] = (credits[q.key] ?? 0) + q.weight - (q.key === picked ? total : 0);
+	}
+	return next;
 }
 
 /**
  * Smooth weighted round-robin: spreads items evenly by weight, keeping each
  * queue's own order. Queues with weight 0 are skipped; a queue that runs out
  * drops out and the rest continue at their relative weights.
- * Ties go to the earlier queue, so the output is deterministic.
+ * `credits` seeds the rotation; ties go to the earlier queue, so the output is
+ * deterministic. Each item is returned with the key of the queue it came from.
  */
-export function interleave<T>(queues: readonly WeightedQueue<T>[]): T[] {
-	const state = queues
-		.filter(q => q.weight > 0 && q.items.length > 0)
-		.map(q => ({ ...q, next: 0, current: 0 }));
-	const out: T[] = [];
-	let live = state;
+export function interleaveWithSource<T>(
+	queues: readonly WeightedQueue<T>[],
+	credits: Credits = {},
+): { item: T; key: string }[] {
+	let live = queues
+		.filter(isLive)
+		.map(q => ({ ...q, next: 0, current: credits[q.key] ?? 0 }));
+	const out: { item: T; key: string }[] = [];
 	while (live.length > 0) {
 		const total = live.reduce((sum, q) => sum + q.weight, 0);
+		for (const q of live) q.current += q.weight;
 		let pick = live[0];
 		for (const q of live) {
-			q.current += q.weight;
 			if (q.current > pick.current) pick = q;
 		}
 		pick.current -= total;
-		out.push(pick.items[pick.next++]);
+		out.push({ item: pick.items[pick.next++], key: pick.key });
 		live = live.filter(q => q.next < q.items.length);
 	}
 	return out;
+}
+
+export function interleave<T>(queues: readonly WeightedQueue<T>[], credits: Credits = {}): T[] {
+	return interleaveWithSource(queues, credits).map(x => x.item);
 }
